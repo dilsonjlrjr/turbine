@@ -999,7 +999,10 @@ func Send(ctx Context, destinationID string, message any, topic string) error {
 	}, withRetrierLogger(rt.app.Logger()))
 }
 
-// Recv receives a message within a workflow.
+// Recv receives a message within a workflow. It is durable: it consumes one
+// step id and checkpoints the outcome (message or timeout) atomically with the
+// consumption, so a replay returns the same outcome without touching the
+// mailbox.
 func Recv[R any](ctx Context, topic string, timeout time.Duration) (R, error) {
 	rt := runtimeFromContext(ctx)
 	wfState, ok := ctx.Value(workflowStateKey).(*workflowState)
@@ -1010,9 +1013,11 @@ func Recv[R any](ctx Context, topic string, timeout time.Duration) (R, error) {
 		return *new(R), fmt.Errorf("cannot call Recv within a step")
 	}
 
+	stepID := wfState.nextStepID()
 	encoded, err := retryWithResult(ctx, func() (*string, error) {
-		return rt.systemDB.Recv(ctx, RecvInput{
+		return rt.systemDB.RecvStep(ctx, RecvStepInput{
 			WorkflowUUID: wfState.workflowID,
+			FunctionID:   stepID,
 			Topic:        topic,
 			Timeout:      timeout,
 		})

@@ -16,7 +16,9 @@ msg, err := turbine.Recv[string](ctx, "my-topic", 30*time.Second)
 
 If the timeout expires before a message arrives, `Recv` returns the zero value.
 
-Messages are recorded as durable steps, on recovery, if the message was already received, the saved result is replayed.
+`Recv` is durable and **consumes a sequential step id**, like `Do`. The outcome (the message or the timeout) is checkpointed in the same database transaction that marks the message as consumed. On recovery the saved outcome is replayed immediately: no waiting and no message is taken from the mailbox. Because it consumes a step id, adding or removing a `Recv` call in a workflow changes the ids of the steps after it (the same rule as for `Do`). A timeout is also checkpointed: a message arriving after it is left for the next `Recv`.
+
+Custom `SystemDatabase` implementations must implement `RecvStep` (see `sysdbtest`, group `DurableRecv`).
 
 ### Sending from HTTP Handlers
 

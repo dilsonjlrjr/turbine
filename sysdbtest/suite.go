@@ -36,6 +36,7 @@ func RunSuite(t *testing.T, newDB func(t *testing.T) turbine.SystemDatabase) {
 		{"CancelResumeFork", lifecycleTests},
 		{"Steps", stepTests},
 		{"Messaging", messagingTests},
+		{"DurableRecv", durableRecvTests},
 		{"Events", eventTests},
 		{"Queue", queueTests},
 		{"AppStatus", appStatusTests},
@@ -2093,6 +2094,131 @@ var countTests = map[string]func(*testing.T, turbine.SystemDatabase){
 		got := countMap(counts(t, db, turbine.CountWorkflowsInput{QueueName: "q"}))
 		if got[turbine.StatusEnqueued] != 1 || got[turbine.StatusPending] != 1 || len(got) != 2 {
 			t.Fatalf("counts = %v", got)
+		}
+	},
+}
+
+var durableRecvTests = map[string]func(*testing.T, turbine.SystemDatabase){
+	"recv step consumes the message and checkpoints it under the step id": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"a"`)})
+		got, err := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"})
+		if err != nil || got == nil || *got != `"a"` {
+			t.Fatalf("RecvStep = %v, %v, want \"a\"", got, err)
+		}
+		rec, err := db.CheckOperationExecution(ctx, turbine.CheckOperationExecutionInput{WorkflowUUID: "wf-1", FunctionID: 1})
+		if err != nil || rec == nil || rec.Output == nil || *rec.Output != `"a"` {
+			t.Fatalf("checkpoint = %+v, %v, want output \"a\"", rec, err)
+		}
+		if got, _ := db.Recv(ctx, turbine.RecvInput{WorkflowUUID: "wf-1", Topic: "t"}); got != nil {
+			t.Fatalf("message must be consumed, plain Recv got %q", *got)
+		}
+	},
+	"replay returns the checkpoint without touching later messages": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		for _, m := range []string{`"a"`, `"b"`} {
+			_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(m)})
+			time.Sleep(2 * time.Millisecond)
+		}
+		first, _ := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"})
+		if first == nil || *first != `"a"` {
+			t.Fatalf("first = %v", first)
+		}
+		start := time.Now()
+		replay, err := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 5 * time.Second})
+		if err != nil || replay == nil || *replay != `"a"` {
+			t.Fatalf("replay = %v, %v, want \"a\"", replay, err)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatal("replay must not wait")
+		}
+		next, err := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"})
+		if err != nil || next == nil || *next != `"b"` {
+			t.Fatalf("next step = %v, %v, want \"b\" (replay must not consume)", next, err)
+		}
+	},
+	"timeout is checkpointed and survives a late message": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		got, err := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 100 * time.Millisecond})
+		if err != nil || got != nil {
+			t.Fatalf("RecvStep = %v, %v, want nil, nil", got, err)
+		}
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"late"`)})
+		got, err = db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 5 * time.Second})
+		if err != nil || got != nil {
+			t.Fatalf("replayed timeout = %v, %v, want nil, nil", got, err)
+		}
+		got, err = db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 2, Topic: "t"})
+		if err != nil || got == nil || *got != `"late"` {
+			t.Fatalf("next step = %v, %v, want the late message", got, err)
+		}
+	},
+	"empty message is not confused with a timeout on replay": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr("")})
+		for range 2 {
+			got, err := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t"})
+			if err != nil || got == nil || *got != "" {
+				t.Fatalf("RecvStep = %v, %v, want empty message", got, err)
+			}
+		}
+	},
+	"recv step blocks until a message arrives": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		var got *string
+		var err error
+		done := await(func() {
+			got, err = db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: 10 * time.Second})
+		})
+		notDone(t, done, "RecvStep")
+		_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(`"wake"`)})
+		waitDone(t, done, "RecvStep")
+		if err != nil || got == nil || *got != `"wake"` {
+			t.Fatalf("RecvStep = %v, %v", got, err)
+		}
+	},
+	"recv step honors context and records nothing": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		c, cancel := context.WithCancel(ctx)
+		var err error
+		done := await(func() {
+			_, err = db.RecvStep(c, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: 1, Topic: "t", Timeout: time.Minute})
+		})
+		notDone(t, done, "RecvStep")
+		cancel()
+		waitDone(t, done, "RecvStep")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if rec, _ := db.CheckOperationExecution(ctx, turbine.CheckOperationExecutionInput{WorkflowUUID: "wf-1", FunctionID: 1}); rec != nil {
+			t.Fatalf("cancelled wait must not checkpoint, got %+v", rec)
+		}
+	},
+	"concurrent receivers of different steps get distinct messages": func(t *testing.T, db turbine.SystemDatabase) {
+		insert(t, db, status("wf-1"))
+		for _, m := range []string{`"a"`, `"b"`} {
+			_ = db.Send(ctx, turbine.SendInput{DestinationUUID: "wf-1", Topic: "t", Message: ptr(m)})
+		}
+		var mu sync.Mutex
+		seen := map[string]bool{}
+		var wg sync.WaitGroup
+		for fid := 1; fid <= 2; fid++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got, err := db.RecvStep(ctx, turbine.RecvStepInput{WorkflowUUID: "wf-1", FunctionID: fid, Topic: "t"})
+				if err != nil || got == nil {
+					t.Errorf("RecvStep step %d = %v, %v", fid, got, err)
+					return
+				}
+				mu.Lock()
+				seen[*got] = true
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+		if len(seen) != 2 {
+			t.Fatalf("receivers saw %v, want two distinct messages", seen)
 		}
 	},
 }

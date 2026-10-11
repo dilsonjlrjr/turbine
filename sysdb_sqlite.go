@@ -991,6 +991,124 @@ func (s *sqliteSysDB) Recv(ctx context.Context, input RecvInput) (*string, error
 	}
 }
 
+// recvStepCheckpoint returns the completed RecvStep checkpoint of a step, if
+// any. found is false when the step must still be executed.
+func (s *sqliteSysDB) recvStepCheckpoint(input RecvStepInput) (msg *string, found bool, err error) {
+	var output, fn sql.NullString
+	var endedAt sql.NullInt64
+	err = s.app.DB().Select("output", "function_name", "ended_at_epoch_ms").
+		From("pt_operation_outputs").
+		Where(dbx.HashExp{"workflow_id": input.WorkflowUUID, "function_id": input.FunctionID}).
+		Row(&output, &fn, &endedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to get recv checkpoint: %w", err)
+	}
+	if !endedAt.Valid || endedAt.Int64 == 0 {
+		return nil, false, nil
+	}
+	if fn.String == RecvTimeoutStepName {
+		return nil, true, nil
+	}
+	return &output.String, true, nil
+}
+
+// writeRecvCheckpoint upserts the completed checkpoint of a Recv step.
+func writeRecvCheckpoint(db dbx.Builder, input RecvStepInput, fnName, output string) error {
+	now := time.Now().UnixMilli()
+	_, err := db.NewQuery(`INSERT INTO pt_operation_outputs
+		(id, workflow_id, function_id, function_name, output, error, started_at_epoch_ms, ended_at_epoch_ms)
+		VALUES ({:id}, {:wf_id}, {:func_id}, {:fn_name}, {:output}, '', {:now}, {:now})
+		ON CONFLICT(workflow_id, function_id) DO UPDATE SET
+			function_name = excluded.function_name,
+			output = excluded.output,
+			error = '',
+			started_at_epoch_ms = excluded.started_at_epoch_ms,
+			ended_at_epoch_ms = excluded.ended_at_epoch_ms`).Bind(dbx.Params{
+		"id":      fmt.Sprintf("%s_%d", input.WorkflowUUID, input.FunctionID),
+		"wf_id":   input.WorkflowUUID,
+		"func_id": input.FunctionID,
+		"fn_name": fnName,
+		"output":  output,
+		"now":     now,
+	}).Execute()
+	if err != nil {
+		return fmt.Errorf("failed to write recv checkpoint: %w", err)
+	}
+	return nil
+}
+
+// consumeAndCheckpoint takes the oldest unconsumed message and records the
+// step checkpoint in one transaction. msg is nil when the mailbox is empty.
+func (s *sqliteSysDB) consumeAndCheckpoint(input RecvStepInput) (*string, error) {
+	var msg *string
+	err := s.app.RunInTransaction(func(txApp core.App) error {
+		var message sql.NullString
+		err := txApp.DB().NewQuery(`
+			WITH oldest AS (
+				SELECT id FROM pt_notifications
+				WHERE destination_id = {:dest} AND topic = {:topic} AND consumed = FALSE
+				ORDER BY created_at_epoch_ms ASC
+				LIMIT 1
+			)
+			UPDATE pt_notifications SET consumed = TRUE
+			WHERE id = (SELECT id FROM oldest)
+			RETURNING message`).Bind(dbx.Params{
+			"dest":  input.WorkflowUUID,
+			"topic": input.Topic,
+		}).Row(&message)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to consume notification: %w", err)
+		}
+		if err := writeRecvCheckpoint(txApp.DB(), input, RecvStepName, message.String); err != nil {
+			return err
+		}
+		msg = &message.String
+		return nil
+	})
+	return msg, err
+}
+
+func (s *sqliteSysDB) RecvStep(ctx context.Context, input RecvStepInput) (*string, error) {
+	if msg, found, err := s.recvStepCheckpoint(input); err != nil || found {
+		return msg, err
+	}
+
+	payload := fmt.Sprintf("%s::%s", input.WorkflowUUID, input.Topic)
+	var ch chan struct{}
+	var timeout <-chan time.Time
+	if input.Timeout > 0 {
+		ch = s.eventBus.Wait(payload)
+		defer func() { s.eventBus.Remove(payload, ch) }()
+		timer := time.NewTimer(input.Timeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+
+	for {
+		msg, err := s.consumeAndCheckpoint(input)
+		if err != nil || msg != nil {
+			return msg, err
+		}
+		if timeout == nil {
+			return nil, writeRecvCheckpoint(s.app.DB(), input, RecvTimeoutStepName, "")
+		}
+		select {
+		case <-ch:
+			ch = s.eventBus.Swap(payload, ch)
+		case <-timeout:
+			return nil, writeRecvCheckpoint(s.app.DB(), input, RecvTimeoutStepName, "")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 func (s *sqliteSysDB) SetEvent(ctx context.Context, input SetEventInput) error {
 	_, err := s.app.DB().NewQuery(`INSERT INTO pt_workflow_events (id, workflow_id, key, value)
 		VALUES ({:id}, {:wf_id}, {:key}, {:value})

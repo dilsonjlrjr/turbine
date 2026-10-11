@@ -363,6 +363,24 @@ type SystemDatabase interface {
 	// message. The waiter must be registered before the first query.
 	Recv(ctx context.Context, input RecvInput) (*string, error)
 
+	// RecvStep is the durable variant of Recv, used by the workflow-level
+	// turbine.Recv. It consumes the step (WorkflowUUID, FunctionID) and
+	// checkpoints the outcome in the operation outputs table:
+	//
+	//   - if a completed checkpoint already exists for the step, it is returned
+	//     as is (the stored message, or nil when the recorded outcome was a
+	//     timeout) without waiting and without touching the mailbox;
+	//   - otherwise it behaves like Recv, and when a message is consumed the
+	//     "consumed" flag and the checkpoint (function name RecvStepName,
+	//     output = message) are written in the SAME transaction, so a crash
+	//     can neither lose the message nor deliver it to a later step;
+	//   - when the timeout elapses it records the checkpoint with function
+	//     name RecvTimeoutStepName and returns (nil, nil). A nil result is
+	//     always a timeout: an empty message is returned as a non-nil "".
+	//
+	// A wait ended by ctx records nothing and returns (nil, ctx.Err()).
+	RecvStep(ctx context.Context, input RecvStepInput) (*string, error)
+
 	// SetEvent upserts the event value for (WorkflowUUID, Key): last write
 	// wins, exactly one row per (workflow, key). Value is stored as ""
 	// when nil. After the write it fires the "<WorkflowUUID>::<Key>"
@@ -698,6 +716,24 @@ type SendInput struct {
 type RecvInput struct {
 	WorkflowUUID string
 	Topic        string
+	// Timeout is how long to wait for a message; <= 0 does not wait.
+	Timeout time.Duration
+}
+
+// Function names under which SystemDatabase.RecvStep checkpoints its outcome.
+const (
+	// RecvStepName marks a checkpoint holding the consumed message.
+	RecvStepName = "pt.recv"
+	// RecvTimeoutStepName marks a checkpoint whose outcome was a timeout.
+	RecvTimeoutStepName = "pt.recv.timeout"
+)
+
+// RecvStepInput is the input of SystemDatabase.RecvStep.
+type RecvStepInput struct {
+	WorkflowUUID string
+	// FunctionID is the sequential step id consumed by this Recv.
+	FunctionID int
+	Topic      string
 	// Timeout is how long to wait for a message; <= 0 does not wait.
 	Timeout time.Duration
 }
