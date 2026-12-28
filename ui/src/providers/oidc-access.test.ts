@@ -14,6 +14,7 @@ const config: AppConfig = {
   auth: "oidc",
   issuer: "https://sso",
   clientId: "turbine-painel",
+  anyUser: false,
   viewerRoles: ["turbine-viewer"],
   operatorRoles: ["turbine-operator"],
 };
@@ -47,6 +48,8 @@ describe("roles", () => {
     expect(accessLevel(["turbine-viewer", "turbine-operator"], config)).toBe("operator");
     expect(accessLevel(["turbine-viewer"], config)).toBe("viewer");
     expect(accessLevel(["other"], config)).toBe("none");
+    expect(accessLevelOfToken(makeJwt({}), config)).toBe("none");
+    expect(accessLevelOfToken(makeJwt({}), { ...config, anyUser: true })).toBe("operator");
     expect(accessLevelOfToken(makeJwt({ realm_access: { roles: ["turbine-viewer"] } }), config)).toBe("viewer");
   });
 });

@@ -42,6 +42,9 @@ type OIDC struct {
 	// ClientID is the public SPA client (PKCE). It must be in the token "aud"
 	// or equal to "azp".
 	ClientID string
+	// AnyUser grants full access (read and write) to every valid token of
+	// ClientID, whatever its roles. ViewerRoles and OperatorRoles are ignored.
+	AnyUser bool
 	// ViewerRoles: any of them grants read access (GET/HEAD).
 	ViewerRoles []string
 	// OperatorRoles: any of them grants write access (POST/PATCH/DELETE) and
@@ -102,8 +105,8 @@ func (o *options) normalize() error {
 		}
 		c.ViewerRoles = cleanRoles(c.ViewerRoles)
 		c.OperatorRoles = cleanRoles(c.OperatorRoles)
-		if len(c.ViewerRoles) == 0 && len(c.OperatorRoles) == 0 {
-			return errors.New("dashboard: OIDC needs at least one of ViewerRoles or OperatorRoles")
+		if !c.AnyUser && len(c.ViewerRoles) == 0 && len(c.OperatorRoles) == 0 {
+			return errors.New("dashboard: OIDC needs AnyUser or at least one of ViewerRoles or OperatorRoles")
 		}
 		if c.RoleClaim == "" {
 			c.RoleClaim = "realm_access.roles"

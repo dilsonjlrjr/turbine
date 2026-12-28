@@ -50,9 +50,11 @@ dashboard.Mount(app, rt,
 )
 ```
 
-Invalid options (bad `Path`, empty `IssuerURL`/`ClientID`, no roles) make the `OnServe` hook fail, so `app.Start` returns the error.
+Invalid options (bad `Path`, empty `IssuerURL`/`ClientID`, no roles without `AnyUser`) make the `OnServe` hook fail, so `app.Start` returns the error.
 
 ### WithOIDC
+
+Set `AnyUser: true` instead of the roles to give every signed-in user of `ClientID` full access, writes included.
 
 The SPA runs the Authorization Code + PKCE flow against RH-SSO or Keycloak and sends the access token on every request. The server is stateless: it validates the signature through the JWKS found by discovery (cached, refreshed on key rotation), `iss`, `exp`/`nbf` (with `ClockSkew`, default 30s) and that `aud` contains `ClientID` or `azp` equals it. Only the issuer URL differs between products.
 

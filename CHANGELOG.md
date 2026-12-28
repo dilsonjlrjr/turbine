@@ -4,6 +4,12 @@ Changes of this fork (`github.com/dilsonjlrjr/turbine`) on top of the upstream
 `github.com/YakirOren/turbine` releases. The module path stays
 `github.com/YakirOren/turbine`; consume the fork with a `replace` directive.
 
+## Unreleased (feat/dashboard-oidc-any-user): dashboard login without roles
+
+### Added
+- `dashboard.OIDC.AnyUser`: every valid token of `ClientID` gets full access, without viewer or
+  operator roles. Default off.
+
 ## Unreleased (feature/export-recovery): recovery of other executors
 
 ### Changed (breaking for `SystemDatabase` implementers)

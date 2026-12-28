@@ -6,6 +6,8 @@ export interface AppConfig {
   auth: AuthMode;
   issuer: string;
   clientId: string;
+  /** Every signed-in user has full access; the roles are ignored. */
+  anyUser: boolean;
   viewerRoles: string[];
   operatorRoles: string[];
   /** Dotted path of the roles array inside the access token. */
@@ -19,6 +21,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   auth: "pocketbase",
   issuer: "",
   clientId: "",
+  anyUser: false,
   viewerRoles: [],
   operatorRoles: [],
   roleClaim: DEFAULT_ROLE_CLAIM,
@@ -57,6 +60,7 @@ export function parseConfig(raw: string | null | undefined): AppConfig {
     auth: "oidc",
     issuer,
     clientId,
+    anyUser: obj.anyUser === true,
     viewerRoles: stringList(obj.viewerRoles),
     operatorRoles: stringList(obj.operatorRoles),
     roleClaim:

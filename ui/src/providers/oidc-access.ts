@@ -61,6 +61,7 @@ export function accessLevel(
 }
 
 export function accessLevelOfToken(token: string, config: AppConfig): AccessLevel {
+  if (config.anyUser) return "operator";
   return accessLevel(extractRoles(decodeJwtPayload(token), config), config);
 }
 

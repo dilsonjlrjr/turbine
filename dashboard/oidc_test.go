@@ -250,6 +250,27 @@ func TestOIDCRoles(t *testing.T) {
 	e.want(http.MethodGet, "/_/turbine/", "", http.StatusOK)
 }
 
+func TestOIDCAnyUser(t *testing.T) {
+	idp := newFakeIdP(t, "/auth/realms/x")
+	e := newEnv(t, oidcOpts(idp, func(c *OIDC) { c.AnyUser, c.ViewerRoles, c.OperatorRoles = true, nil, nil }))
+	user := idp.sign(t, nil, idp.claims(realm("other")))
+	e.want(http.MethodGet, "/api/pt/workflows", user, http.StatusOK)
+	if rec := e.do(http.MethodPost, "/api/pt/workflows/abc/cancel", user); rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+		t.Fatalf("cancel = %d: %s", rec.Code, rec.Body)
+	}
+
+	// A valid login is still required, and PocketBase admin routes stay closed.
+	e.want(http.MethodPost, "/api/batch", user, http.StatusForbidden)
+	e.want(http.MethodGet, "/api/pt/workflows", "", http.StatusUnauthorized)
+	other := idp.sign(t, nil, idp.claims(map[string]any{"azp": "other", "aud": "other"}))
+	e.want(http.MethodGet, "/api/pt/workflows", other, http.StatusUnauthorized)
+
+	cfg, _ := spaConfigOf(t, e.want(http.MethodGet, "/_/turbine/", "", http.StatusOK).Body.String())
+	if cfg["anyUser"] != true {
+		t.Fatalf("spa config = %v", cfg)
+	}
+}
+
 func TestOIDCOnlyDashboardRoutes(t *testing.T) {
 	idp := newFakeIdP(t, "/realms/x")
 	e := newEnv(t, oidcOpts(idp, nil))

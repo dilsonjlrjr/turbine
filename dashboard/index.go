@@ -18,6 +18,7 @@ type spaConfig struct {
 	Auth          string   `json:"auth"` // "pocketbase" or "oidc"
 	Issuer        string   `json:"issuer,omitempty"`
 	ClientID      string   `json:"clientId,omitempty"`
+	AnyUser       bool     `json:"anyUser,omitempty"`
 	ViewerRoles   []string `json:"viewerRoles,omitempty"`
 	OperatorRoles []string `json:"operatorRoles,omitempty"`
 	RoleClaim     string   `json:"roleClaim,omitempty"`
@@ -37,6 +38,7 @@ func (o *options) spaConfig() spaConfig {
 		cfg.Auth = "oidc"
 		cfg.Issuer = c.IssuerURL
 		cfg.ClientID = c.ClientID
+		cfg.AnyUser = c.AnyUser
 		cfg.ViewerRoles = c.ViewerRoles
 		cfg.OperatorRoles = c.OperatorRoles
 		cfg.RoleClaim = c.RoleClaim

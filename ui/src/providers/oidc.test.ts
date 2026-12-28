@@ -11,6 +11,7 @@ const config: AppConfig = {
   auth: "oidc",
   issuer: "https://sso",
   clientId: "turbine-painel",
+  anyUser: false,
   viewerRoles: ["turbine-viewer"],
   operatorRoles: ["turbine-operator"],
 };

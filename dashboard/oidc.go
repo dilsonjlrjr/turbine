@@ -306,6 +306,7 @@ func (a *oidcAuth) middleware(e *core.RequestEvent) error {
 	// POST /api/realtime only sets subscriptions: a read for authorization.
 	isRead := isReadMethod(r.Method) || (r.Method == http.MethodPost && r.URL.Path == "/api/realtime")
 	switch {
+	case a.cfg.AnyUser:
 	case a.hasAny(claims.Roles, a.cfg.OperatorRoles):
 	case isRead && a.hasAny(claims.Roles, a.cfg.ViewerRoles):
 	default:

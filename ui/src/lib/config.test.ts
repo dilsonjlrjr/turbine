@@ -6,6 +6,7 @@ const oidc = {
   auth: "oidc",
   issuer: "https://sso.example/realms/gms",
   clientId: "turbine-painel",
+  anyUser: false,
   viewerRoles: ["turbine-viewer"],
   operatorRoles: ["turbine-operator"],
   roleClaim: "realm_access.roles",
